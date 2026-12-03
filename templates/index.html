@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Game Club</title><script src="https://telegram.org/js/telegram-web-app.js"></script><link rel="stylesheet" href="/static/style.css"></head>
+<body><main class="app">
+<header><div><small>GAME CLUB</small><h1>Игровой клуб</h1></div><div class="avatar">🎮</div></header>
+<section class="balance"><span>ТВОЙ БАЛАНС</span><strong>🪙 <b id="coins">—</b></strong><small>Виртуальные монеты</small></section>
+<div id="status" class="status">Подключаем Telegram…</div>
+<nav><button class="tab active" data-tab="games">🎮 Игры</button><button class="tab" data-tab="tasks">🎁 Бонусы</button><button class="tab" data-tab="profile">👤 Профиль</button></nav>
+<section id="games" class="panel"><h2>Выбери игру</h2>
+<div class="game-grid"><button class="game" id="quizBtn"><span>🧠</span><b>Викторина</b><small>Ответь на вопросы</small></button><button class="game" id="tapBtn"><span>⚡</span><b>Кликер</b><small>Тренируй скорость</small></button></div>
+<div id="quiz" class="subpanel hidden"><h3 id="question">Столица Франции?</h3><div id="answers"></div><p id="quizResult"></p></div>
+<div id="tap" class="subpanel hidden"><h3>Нажми 10 раз на кнопку</h3><button class="primary" id="tapAction">НАЖМИ!</button><p id="tapResult">Осталось: 10</p></div></section>
+<section id="tasks" class="panel hidden"><h2>Ежедневный бонус</h2><div class="bonus"><span>🎁</span><div><b>Забирай +100 монет</b><small>Один раз в 24 часа</small></div><button class="primary" id="dailyBtn">Забрать</button></div><p class="muted">Монеты виртуальные и не имеют денежной стоимости.</p></section>
+<section id="profile" class="panel hidden"><h2>Профиль</h2><div class="profile-card"><div class="avatar big">👤</div><div><b id="playerName">Игрок</b><small>Участник Game Club</small></div></div><h3>🏆 Таблица лидеров</h3><ol id="leaders"></ol></section>
+<footer>GAME CLUB · Играй честно и получай удовольствие</footer></main><script src="/static/app.js"></script></body></html>
