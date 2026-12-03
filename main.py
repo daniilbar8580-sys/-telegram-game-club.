@@ -1,95 +1,157 @@
-import os
-import threading
-import time
-import requests
-from flask import Flask, jsonify
+import os, time, sqlite3, threading, requests, hmac, hashlib, json
+from urllib.parse import parse_qsl
+from flask import Flask, render_template, request, jsonify, session, redirect, url_for, abort
 
 app = Flask(__name__)
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-GAME_URL = os.getenv("GAME_URL", "").strip()
-API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else None
+app.secret_key = os.environ.get("FLASK_SECRET", "change-this-secret-before-production")
+DB = os.environ.get("DATABASE_PATH", "game.db")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+GAME_URL = os.environ.get("GAME_URL", "").rstrip("/")
+ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
 
-@app.route("/")
+def db():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    return con
+
+def init_db():
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS users(
+            tg_id TEXT PRIMARY KEY, username TEXT DEFAULT '', first_name TEXT DEFAULT '',
+            coins INTEGER DEFAULT 0, daily_at INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS scores(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, tg_id TEXT, game TEXT, score INTEGER, created_at INTEGER
+        )""")
+
+def validate_telegram_data(init_data):
+    if not BOT_TOKEN or not init_data:
+        return None
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = pairs.pop("hash", "")
+        auth_date = int(pairs.get("auth_date", "0"))
+        if not received_hash or abs(time.time() - auth_date) > 86400:
+            return None
+        data_check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, received_hash):
+            return None
+        user = json.loads(pairs.get("user", "{}"))
+        return user if user.get("id") else None
+    except Exception:
+        return None
+
+def current_user():
+    tg_id = session.get("tg_id")
+    if not tg_id:
+        return None
+    with db() as con:
+        return con.execute("SELECT * FROM users WHERE tg_id=?", (tg_id,)).fetchone()
+
+@app.get("/")
 def home():
-    return """<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Game Club</title><style>body{font-family:Arial;background:#111827;color:white;text-align:center;padding:30px}
-button{padding:14px;border:0;border-radius:10px;background:#22c55e;margin:5px;font-size:17px}</style></head>
-<body><h1>🎮 Telegram Game Club</h1><h2>Камень · Ножницы · Бумага</h2><p id="r">Выбери ход!</p>
-<button onclick="p('Камень')">Камень</button><button onclick="p('Ножницы')">Ножницы</button><button onclick="p('Бумага')">Бумага</button>
-<script>function p(x){let a=['Камень','Ножницы','Бумага'][Math.floor(Math.random()*3)];
-let w=(x==='Камень'&&a==='Ножницы')||(x==='Ножницы'&&a==='Бумага')||(x==='Бумага'&&a==='Камень');
-document.getElementById('r').textContent='Бот выбрал '+a+'. '+(x===a?'Ничья!':w?'Ты победил!':'Ты проиграл!');}</script></body></html>"""
+    return render_template("index.html", game_url=GAME_URL)
 
-@app.route("/health")
+@app.post("/api/login")
+def login():
+    data = request.get_json(silent=True) or {}
+    user = validate_telegram_data(data.get("initData", ""))
+    # Browser preview mode is intentionally read-only/demo; real accounts require Telegram validation.
+    if not user:
+        return jsonify(ok=False, error="Открой игру через кнопку в Telegram-боте."), 401
+    tg_id = str(user["id"])
+    with db() as con:
+        con.execute("""INSERT INTO users(tg_id, username, first_name, created_at)
+            VALUES(?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name""",
+            (tg_id, user.get("username",""), user.get("first_name","Игрок"), int(time.time())))
+    session["tg_id"] = tg_id
+    return jsonify(ok=True, user={"name": user.get("first_name","Игрок")})
+
+@app.get("/api/me")
+def me():
+    u = current_user()
+    if not u: return jsonify(ok=False), 401
+    return jsonify(ok=True, name=u["first_name"] or "Игрок", coins=u["coins"])
+
+@app.post("/api/daily")
+def daily():
+    u = current_user()
+    if not u: return jsonify(ok=False), 401
+    now = int(time.time())
+    if now - u["daily_at"] < 86400:
+        return jsonify(ok=False, error="Бонус уже получен. Возвращайся завтра."), 400
+    with db() as con:
+        con.execute("UPDATE users SET coins=coins+100, daily_at=? WHERE tg_id=?", (now, u["tg_id"]))
+    return jsonify(ok=True, coins=u["coins"] + 100, message="+100 монет!")
+
+@app.post("/api/score")
+def score():
+    u = current_user()
+    if not u: return jsonify(ok=False), 401
+    data = request.get_json(silent=True) or {}
+    game = str(data.get("game",""))[:30]
+    points = max(0, min(int(data.get("score",0)), 100))
+    if game != "quiz": return jsonify(ok=False), 400
+    reward = points
+    with db() as con:
+        con.execute("INSERT INTO scores(tg_id,game,score,created_at) VALUES(?,?,?,?)",
+                    (u["tg_id"], game, points, int(time.time())))
+        con.execute("UPDATE users SET coins=coins+? WHERE tg_id=?", (reward, u["tg_id"]))
+    return jsonify(ok=True, reward=reward)
+
+@app.get("/api/leaderboard")
+def leaderboard():
+    with db() as con:
+        rows = con.execute("SELECT first_name, coins FROM users ORDER BY coins DESC LIMIT 10").fetchall()
+    return jsonify([{"name":r["first_name"] or "Игрок", "coins":r["coins"]} for r in rows])
+
+@app.get("/admin")
+def admin():
+    if not ADMIN_SECRET or request.args.get("key") != ADMIN_SECRET: abort(403)
+    with db() as con:
+        users = con.execute("SELECT tg_id,username,first_name,coins,created_at FROM users ORDER BY coins DESC LIMIT 100").fetchall()
+    return render_template("admin.html", users=users)
+
+@app.get("/health")
 def health():
-    return jsonify(status="ok", telegram_bot_configured=bool(BOT_TOKEN))
+    return jsonify(status="ok", bot_token_configured=bool(BOT_TOKEN), game_url_configured=bool(GAME_URL))
 
-def send_message(chat_id, text, reply_markup=None):
-    if not API:
-        print("BOT_TOKEN is missing in Render Environment.")
-        return
+def telegram_send(chat_id, text, markup=None):
     payload = {"chat_id": chat_id, "text": text}
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    try:
-        r = requests.post(f"{API}/sendMessage", json=payload, timeout=20)
-        print("sendMessage:", r.status_code, r.text[:300])
-    except Exception as e:
-        print("Telegram sendMessage error:", repr(e))
+    if markup: payload["reply_markup"] = markup
+    requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=15)
 
-def handle_update(update):
-    message = update.get("message") or update.get("edited_message")
-    if not message or not message.get("chat"):
-        return
-    chat_id = message["chat"]["id"]
-    text = (message.get("text") or "").strip()
-    if text.startswith("/start"):
-        keyboard = {"keyboard": [[{"text": "🎮 Играть"}], [{"text": "ℹ️ Правила"}]], "resize_keyboard": True}
-        send_message(chat_id, "Добро пожаловать в Telegram Game Club! 🎮\nНажми «Играть», чтобы открыть игру, или выбери игру на сайте.", keyboard)
-    elif text == "🎮 Играть":
-        if GAME_URL:
-            inline = {"inline_keyboard": [[{"text": "Открыть игру 🌐", "url": GAME_URL}]]}
-            send_message(chat_id, "Запускаем игру! Нажми кнопку ниже:", inline)
-        else:
-            send_message(chat_id, "Игра доступна на сайте. Добавь адрес сайта в Render → Environment как GAME_URL.")
-    elif text == "ℹ️ Правила":
-        send_message(chat_id, "Выбери Камень, Ножницы или Бумагу на сайте. Камень побеждает Ножницы, Ножницы побеждают Бумагу, Бумага побеждает Камень.")
-    else:
-        send_message(chat_id, "Напиши /start и выбери «🎮 Играть».")
-
-def telegram_polling():
-    if not BOT_TOKEN:
-        print("BOT_TOKEN is missing. Telegram polling will not start.")
-        return
-    print("Telegram polling thread started.")
+def bot_loop():
+    if not BOT_TOKEN: return
     offset = None
-    try:
-        requests.post(f"{API}/deleteWebhook", json={"drop_pending_updates": False}, timeout=20)
-    except Exception as e:
-        print("deleteWebhook error:", repr(e))
+    try: requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook", timeout=10)
+    except Exception: pass
     while True:
         try:
-            params = {"timeout": 25}
-            if offset is not None:
-                params["offset"] = offset
-            response = requests.get(f"{API}/getUpdates", params=params, timeout=35)
-            data = response.json()
-            if not data.get("ok"):
-                print("getUpdates returned:", data)
-                time.sleep(5)
-                continue
-            for update in data.get("result", []):
-                offset = update["update_id"] + 1
-                handle_update(update)
+            r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+                             params={"timeout":25, "offset":offset}, timeout=35)
+            for upd in r.json().get("result", []):
+                offset = upd["update_id"] + 1
+                msg = upd.get("message", {})
+                chat = msg.get("chat", {}).get("id")
+                txt = msg.get("text", "")
+                if not chat: continue
+                if txt.startswith("/start"):
+                    if GAME_URL:
+                        markup = {"inline_keyboard":[[{"text":"🎮 Открыть игру","web_app":{"url":GAME_URL}}]]}
+                        telegram_send(chat, "Добро пожаловать в Game Club! Нажми кнопку ниже, чтобы открыть игру.", markup)
+                    else:
+                        telegram_send(chat, "Добавь адрес сайта в Render → Environment как GAME_URL.")
+                elif txt.startswith("/help"):
+                    telegram_send(chat, "Открой игру кнопкой из /start. Монеты внутри игры виртуальные.")
         except Exception as e:
-            print("Telegram polling error:", repr(e))
+            print("Telegram polling error:", e, flush=True)
             time.sleep(5)
 
-if BOT_TOKEN:
-    threading.Thread(target=telegram_polling, daemon=True).start()
-else:
-    print("WARNING: BOT_TOKEN environment variable is not set.")
-
 if __name__ == "__main__":
+    init_db()
+    if BOT_TOKEN:
+        threading.Thread(target=bot_loop, daemon=True).start()
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
