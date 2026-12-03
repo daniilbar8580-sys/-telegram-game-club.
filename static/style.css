@@ -1,0 +1,65 @@
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 20px;
+    background: #10131c;
+    color: white;
+    font-family: Arial, sans-serif;
+}
+
+.container {
+    max-width: 500px;
+    margin: auto;
+}
+
+h1, h2 {
+    text-align: center;
+}
+
+.card {
+    background: #1c2230;
+    padding: 20px;
+    border-radius: 16px;
+    margin: 15px 0;
+}
+
+button {
+    width: 100%;
+    padding: 15px;
+    margin: 7px 0;
+    border: none;
+    border-radius: 12px;
+    background: #3978f6;
+    color: white;
+    font-size: 16px;
+    font-weight: bold;
+}
+
+button:active {
+    opacity: 0.8;
+}
+
+.balance {
+    color: #48e0a4;
+    font-size: 26px;
+    text-align: center;
+    font-weight: bold;
+}
+
+nav {
+    display: flex;
+    gap: 7px;
+    margin-top: 20px;
+}
+
+nav button {
+    font-size: 13px;
+    padding: 12px 5px;
+}
+
+.hidden {
+    display: none;
+}
